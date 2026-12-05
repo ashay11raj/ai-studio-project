@@ -1,0 +1,706 @@
+import React, { useRef, useState } from 'react';
+import { Send, Plus, Minus, Check, ArrowRight, Trash2, ArrowLeftRight } from 'lucide-react';
+import {
+  AgentMessage,
+  AgentProposal,
+  CartItem,
+  CatalogItem,
+  EventConstraint,
+  PartyBrief,
+  PartyType,
+  VibeStyle,
+} from '../types/party';
+import {
+  CATALOG_CATEGORIES,
+  CONSTRAINT_LABELS,
+  HERO_IMAGE_PATH,
+  PARTY_TYPE_LABELS,
+  SPECIAL_REQUEST_PRESETS,
+  VIBE_PALETTES,
+  VIBE_STYLE_LABELS,
+} from '../data/catalog';
+import { calculateRecommendedQuantity } from '../engine/shoppingAgent';
+
+interface PlannerWorkspaceProps {
+  catalog: CatalogItem[];
+  brief: PartyBrief;
+  onUpdateBrief: (next: PartyBrief) => void;
+  messages: AgentMessage[];
+  onSendPrompt: (promptText: string) => void;
+  onApplyProposal: (messageId: string, proposal: AgentProposal) => void;
+  onGenerateFromBrief: () => void;
+  cart: CartItem[];
+  onUpdateQty: (productId: string, qty: number) => void;
+  onSwapItem: (currentProductId: string, replacement: CatalogItem) => void;
+  onOpenBag: (startAtCheckout?: boolean) => void;
+  onInspectProduct: (item: CatalogItem) => void;
+}
+
+const QUICK_PROMPTS = [
+  'Cocktail soirée for 20 guests under $450',
+  'Switch to shatterproof outdoor glassware',
+  'Make tableware compostable for zero cleanup',
+  'Add allergen-safe bowls & menu labels',
+  'Trim my bag to stay under budget',
+];
+
+const SELECTABLE_CONSTRAINTS: EventConstraint[] = [
+  'shatterproof',
+  'zero-cleanup',
+  'outdoor-ready',
+  'mocktail-friendly',
+  'allergen-safe',
+];
+
+export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
+  catalog,
+  brief,
+  onUpdateBrief,
+  messages,
+  onSendPrompt,
+  onApplyProposal,
+  onGenerateFromBrief,
+  cart,
+  onUpdateQty,
+  onSwapItem,
+  onOpenBag,
+  onInspectProduct,
+}) => {
+  const [input, setInput] = useState('');
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const defineRef = useRef<HTMLElement | null>(null);
+  const reviewRef = useRef<HTMLElement | null>(null);
+
+  const subtotal = cart.reduce((sum, entry) => sum + entry.product.price * entry.quantity, 0);
+  const perGuest = brief.guests > 0 ? subtotal / brief.guests : 0;
+  const budgetDelta = brief.budget - subtotal;
+  const overBudget = budgetDelta < 0;
+  const budgetRatio = Math.min(100, Math.round((subtotal / Math.max(1, brief.budget)) * 100));
+
+  const toggleConstraint = (constraint: EventConstraint) => {
+    const exists = brief.constraints.includes(constraint);
+    const next = exists
+      ? brief.constraints.filter((c) => c !== constraint)
+      : [...brief.constraints, constraint];
+    onUpdateBrief({ ...brief, constraints: next });
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = input.trim();
+    if (!trimmed) return;
+    onSendPrompt(trimmed);
+    setInput('');
+    setTimeout(() => {
+      threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* 3-Step CUJ Progress Strip */}
+      <div className="grid gap-px overflow-hidden rounded-xl border border-[#E5E2DC] bg-[#E5E2DC] sm:grid-cols-3">
+        <button
+          type="button"
+          onClick={() => defineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          className="flex items-center justify-between bg-white px-5 py-3.5 text-left hover:bg-[#FAF9F7] transition-colors"
+        >
+          <div>
+            <p className="text-xs font-semibold text-[#7C1D3A]">01. Define Event</p>
+            <p className="mt-0.5 text-xs text-[#52525B] truncate">
+              {PARTY_TYPE_LABELS[brief.partyType]} · {brief.guests} guests · ${brief.budget} cap
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => reviewRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          className="flex items-center justify-between bg-white px-5 py-3.5 text-left hover:bg-[#FAF9F7] transition-colors"
+        >
+          <div>
+            <p className="text-xs font-semibold text-[#18181B]">02. Review List</p>
+            <p
+              className={`mt-0.5 text-xs tabular-nums ${
+                overBudget ? 'text-[#B91C1C] font-medium' : 'text-[#2E5A3E] font-medium'
+              }`}
+            >
+              {cart.length} items · ${subtotal.toFixed(2)} (
+              {overBudget ? `$${Math.abs(budgetDelta).toFixed(0)} over` : 'aligned'})
+            </p>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onOpenBag(cart.length > 0)}
+          className="flex items-center justify-between bg-white px-5 py-3.5 text-left hover:bg-[#FAF9F7] transition-colors"
+        >
+          <div>
+            <p className="text-xs font-semibold text-[#18181B]">03. Refine &amp; Checkout</p>
+            <p className="mt-0.5 text-xs text-[#52525B]">
+              {cart.length > 0 ? 'Adjust constraints or finalize order' : 'Curate items to check out'}
+            </p>
+          </div>
+          <ArrowRight className="h-4 w-4 text-[#7C1D3A] shrink-0" />
+        </button>
+      </div>
+
+      {/* Step 01: Define Event Brief & Editorial Hero Split */}
+      <section ref={defineRef} className="grid gap-6 lg:grid-cols-12 items-stretch">
+        <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl border border-[#E5E2DC] bg-white p-6 md:p-8">
+          <div>
+            <p className="text-xs font-medium text-[#71717A]">
+              CymbalMart · Step 01 · Define Event
+            </p>
+            <h1 className="mt-2 font-display text-3xl font-semibold tracking-tight text-[#18181B] md:text-4xl [text-wrap:balance]">
+              Turn your event brief into a budget-aligned CymbalMart list.
+            </h1>
+            <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#52525B]">
+              Set your party format, theme, guest count, budget, and special requests. Our built-in CymbalMart shopping agent scales packs and honors constraints instantly.
+            </p>
+          </div>
+
+          <div className="mt-5 grid gap-4 border-t border-[#ECE9E2] pt-5 sm:grid-cols-2">
+            <div>
+              <label htmlFor="brief-party-type" className="block text-xs font-medium text-[#52525B] mb-1.5">
+                Party Type
+              </label>
+              <select
+                id="brief-party-type"
+                value={brief.partyType}
+                onChange={(e) => onUpdateBrief({ ...brief, partyType: e.target.value as PartyType })}
+                className="w-full rounded-lg border border-[#D4D0C8] bg-[#FAF9F7] px-3 py-2 text-sm font-medium text-[#18181B] focus:border-[#7C1D3A] focus:outline-none"
+              >
+                {(Object.keys(PARTY_TYPE_LABELS) as PartyType[]).map((key) => (
+                  <option key={key} value={key}>
+                    {PARTY_TYPE_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="brief-vibe" className="block text-xs font-medium text-[#52525B] mb-1.5">
+                Theme &amp; Aesthetic
+              </label>
+              <select
+                id="brief-vibe"
+                value={brief.vibe}
+                onChange={(e) => onUpdateBrief({ ...brief, vibe: e.target.value as VibeStyle })}
+                className="w-full rounded-lg border border-[#D4D0C8] bg-[#FAF9F7] px-3 py-2 text-sm font-medium text-[#18181B] focus:border-[#7C1D3A] focus:outline-none"
+              >
+                {(Object.keys(VIBE_STYLE_LABELS) as VibeStyle[]).map((key) => (
+                  <option key={key} value={key}>
+                    {VIBE_STYLE_LABELS[key]}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <span className="block text-xs font-medium text-[#52525B] mb-1.5">Guest Count</span>
+              <div className="flex items-center justify-between rounded-lg border border-[#D4D0C8] bg-[#FAF9F7] px-2 py-1">
+                <button
+                  type="button"
+                  onClick={() => onUpdateBrief({ ...brief, guests: Math.max(4, brief.guests - 2) })}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-[#52525B] hover:bg-white hover:text-[#18181B] transition-colors"
+                  aria-label="Decrease guest count"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <span className="font-mono text-sm font-medium text-[#18181B] tabular-nums">
+                  {brief.guests} guests
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateBrief({ ...brief, guests: Math.min(100, brief.guests + 2) })}
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-[#52525B] hover:bg-white hover:text-[#18181B] transition-colors"
+                  aria-label="Increase guest count"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="brief-budget" className="block text-xs font-medium text-[#52525B] mb-1.5">
+                Total Budget Cap (USD)
+              </label>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-sm text-[#71717A]">
+                  $
+                </span>
+                <input
+                  id="brief-budget"
+                  type="number"
+                  min={80}
+                  max={5000}
+                  step={10}
+                  value={brief.budget}
+                  onChange={(e) => {
+                    const parsed = parseInt(e.target.value, 10);
+                    if (!Number.isNaN(parsed)) {
+                      onUpdateBrief({ ...brief, budget: Math.max(80, Math.min(5000, parsed)) });
+                    }
+                  }}
+                  className="w-full rounded-lg border border-[#D4D0C8] bg-[#FAF9F7] pl-7 pr-3 py-2 font-mono text-sm font-medium text-[#18181B] tabular-nums focus:border-[#7C1D3A] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Special Requests Input */}
+            <div className="sm:col-span-2">
+              <label htmlFor="brief-special-requests" className="block text-xs font-medium text-[#52525B] mb-1.5">
+                Special Requests &amp; Constraints
+              </label>
+              <input
+                id="brief-special-requests"
+                type="text"
+                value={brief.specialRequests}
+                onChange={(e) => onUpdateBrief({ ...brief, specialRequests: e.target.value })}
+                placeholder="e.g., Nut-free separate bowls, shatterproof outdoor cups, zero-proof mocktail station..."
+                className="w-full rounded-lg border border-[#D4D0C8] bg-[#FAF9F7] px-3.5 py-2 text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#7C1D3A] focus:bg-white focus:outline-none"
+              />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {SELECTABLE_CONSTRAINTS.map((c) => {
+                  const active = brief.constraints.includes(c);
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => toggleConstraint(c)}
+                      className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'border-[#7C1D3A] bg-[#7C1D3A]/10 text-[#7C1D3A]'
+                          : 'border-[#E5E2DC] bg-[#FAF9F7] text-[#52525B] hover:border-[#D4D0C8] hover:text-[#18181B]'
+                      }`}
+                    >
+                      {active ? '✓ ' : '+ '}
+                      {CONSTRAINT_LABELS[c]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#ECE9E2] pt-4">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#71717A]">
+              <span>Quick fill:</span>
+              {SPECIAL_REQUEST_PRESETS.slice(0, 2).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => onUpdateBrief({ ...brief, specialRequests: preset })}
+                  className="text-left text-[#52525B] underline decoration-[#D4D0C8] underline-offset-2 hover:text-[#7C1D3A]"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onGenerateFromBrief}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#7C1D3A] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#64162E] transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>Curate CymbalMart List</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 relative min-h-[280px] overflow-hidden rounded-2xl border border-[#E5E2DC] bg-[#EAE6DF]">
+          {!heroImgFailed ? (
+            <img
+              src={HERO_IMAGE_PATH}
+              alt="Sunlit editorial dining table set with stoneware plates, fluted glassware, and brass taper candles"
+              referrerPolicy="no-referrer"
+              onError={() => setHeroImgFailed(true)}
+              className="h-full w-full object-cover lg:h-full"
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center p-8 text-center">
+              <p className="font-display text-xl text-[#52525B]">CymbalMart Party Preview</p>
+            </div>
+          )}
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent p-6 text-white">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-white/85">
+              <span>{PARTY_TYPE_LABELS[brief.partyType]}</span>
+              <span aria-hidden="true">·</span>
+              <span>{VIBE_STYLE_LABELS[brief.vibe]}</span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">{brief.guests} Guests</span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">${brief.budget} Cap</span>
+            </div>
+            {brief.specialRequests && (
+              <p className="mt-1.5 text-xs text-white/80 line-clamp-2">
+                Special request: {brief.specialRequests}
+              </p>
+            )}
+            <div className="mt-2.5 flex items-center gap-2">
+              {VIBE_PALETTES[brief.vibe].map((hex) => (
+                <span
+                  key={hex}
+                  className="h-3.5 w-3.5 rounded-full border border-white/40"
+                  style={{ backgroundColor: hex }}
+                  aria-hidden="true"
+                />
+              ))}
+              <span className="ml-1 text-xs text-white/90">Theme palette</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Step 02 & 03: Agent Refinement & Budget-Aligned Review Ledger */}
+      <section ref={reviewRef} className="grid gap-6 lg:grid-cols-12 items-start">
+        {/* CymbalMart Shopping Agent Conversation */}
+        <div className="lg:col-span-6 flex flex-col rounded-2xl border border-[#E5E2DC] bg-white overflow-hidden">
+          <div className="flex items-center justify-between border-b border-[#ECE9E2] px-6 py-4">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-[#18181B]">
+                CymbalMart Shopping Agent
+              </h2>
+              <p className="text-xs text-[#71717A]">
+                Conversational refinement for constraints, swaps &amp; guest scaling
+              </p>
+            </div>
+            <span className="text-xs font-mono text-[#71717A] tabular-nums">
+              {catalog.length} in-stock SKUs
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2 border-b border-[#ECE9E2] bg-[#FAF9F7] px-6 py-3">
+            {QUICK_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                onClick={() => onSendPrompt(prompt)}
+                className="rounded-lg border border-[#E5E2DC] bg-white px-3 py-1.5 text-xs font-medium text-[#3F3F46] hover:border-[#7C1D3A]/40 hover:text-[#7C1D3A] transition-colors whitespace-nowrap"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 space-y-5 overflow-y-auto p-6 max-h-[580px]">
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+              >
+                <div className="mb-1 flex items-center gap-2 text-[11px] text-[#71717A]">
+                  <span className="font-medium text-[#3F3F46]">
+                    {msg.role === 'user' ? brief.hostName || 'Host' : 'CymbalMart Agent'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{msg.timestamp}</span>
+                </div>
+
+                <div
+                  className={`max-w-[94%] rounded-xl px-4 py-3 text-sm leading-relaxed ${
+                    msg.role === 'user'
+                      ? 'bg-[#18181B] text-white'
+                      : 'border border-[#E5E2DC] bg-[#FAF9F7] text-[#18181B]'
+                  }`}
+                >
+                  <p>{msg.text}</p>
+
+                  {msg.proposal && (
+                    <div className="mt-4 overflow-hidden rounded-lg border border-[#E5E2DC] bg-white">
+                      <div className="flex items-center justify-between gap-2 border-b border-[#ECE9E2] bg-[#FAF9F7] px-3.5 py-2.5">
+                        <span className="text-xs font-semibold text-[#18181B] tabular-nums truncate">
+                          {msg.proposal.summary}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={msg.applied}
+                          onClick={() => onApplyProposal(msg.id, msg.proposal!)}
+                          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            msg.applied
+                              ? 'bg-[#EFF5F1] text-[#2E5A3E]'
+                              : msg.proposal.mode === 'remove'
+                                ? 'bg-[#B91C1C] text-white hover:bg-[#991B1B]'
+                                : 'bg-[#7C1D3A] text-white hover:bg-[#64162E]'
+                          }`}
+                        >
+                          {msg.applied ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Applied</span>
+                            </>
+                          ) : msg.proposal.mode === 'remove' ? (
+                            <span>Confirm Removal</span>
+                          ) : msg.proposal.mode === 'merge' ? (
+                            <span>Add to List</span>
+                          ) : (
+                            <span>Apply to List</span>
+                          )}
+                        </button>
+                      </div>
+
+                      <div className="divide-y divide-[#ECE9E2]">
+                        {msg.proposal.items.map((entry) => (
+                          <div
+                            key={entry.product.id}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <button
+                                type="button"
+                                onClick={() => onInspectProduct(entry.product)}
+                                className="font-semibold text-[#18181B] hover:text-[#7C1D3A] hover:underline text-left truncate block max-w-full"
+                              >
+                                {entry.product.name}
+                              </button>
+                              <p className="text-[11px] text-[#71717A] mt-0.5">{entry.reason}</p>
+                            </div>
+                            <div className="text-right shrink-0 font-mono tabular-nums">
+                              <span className="text-[#52525B]">{entry.quantity}×</span>{' '}
+                              <span className="font-medium text-[#18181B]">
+                                ${(entry.product.price * entry.quantity).toFixed(2)}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+            <div ref={threadEndRef} />
+          </div>
+
+          <form onSubmit={handleSubmit} className="border-t border-[#ECE9E2] bg-white p-4">
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="Ask e.g. 'Make it nut-free and under $320' or 'Swap coupes for tumblers'..."
+                aria-label="Message CymbalMart Shopping Agent"
+                className="flex-1 rounded-lg border border-[#D4D0C8] bg-[#FAF9F7] px-3.5 py-2.5 text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#7C1D3A] focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#18181B] px-4 text-sm font-medium text-white hover:bg-[#27272A] transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Send</span>
+                <Send className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </form>
+        </div>
+
+        {/* Step 02 & 03: Review List, Align Budget & Refine Items */}
+        <div className="lg:col-span-6 rounded-2xl border border-[#E5E2DC] bg-white p-6 space-y-5">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-xs font-medium text-[#71717A]">Step 02 · Review &amp; Align Budget</p>
+              <h2 className="mt-0.5 font-display text-xl font-semibold text-[#18181B]">
+                Curated CymbalMart Shopping List
+              </h2>
+            </div>
+            <div className="text-right">
+              <span className="font-mono text-2xl font-semibold text-[#18181B] tabular-nums">
+                ${subtotal.toFixed(2)}
+              </span>
+              <p className="text-xs text-[#71717A] font-mono tabular-nums">
+                ${perGuest.toFixed(2)} / guest
+              </p>
+            </div>
+          </div>
+
+          {/* Budget Alignment Gauge */}
+          <div className="border-t border-b border-[#ECE9E2] py-4">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-[#52525B]">
+                Budget Alignment (${brief.budget.toFixed(0)} target)
+              </span>
+              <span
+                className={`font-mono font-semibold tabular-nums ${
+                  overBudget ? 'text-[#B91C1C]' : 'text-[#2E5A3E]'
+                }`}
+              >
+                {overBudget
+                  ? `Over budget by $${Math.abs(budgetDelta).toFixed(2)}`
+                  : `Aligned · $${budgetDelta.toFixed(2)} remaining`}
+              </span>
+            </div>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#ECE9E2]">
+              <div
+                className={`h-full transition-all duration-200 ${
+                  overBudget ? 'bg-[#B91C1C]' : 'bg-[#7C1D3A]'
+                }`}
+                style={{ width: `${budgetRatio}%` }}
+              />
+            </div>
+            {overBudget && cart.length > 0 && (
+              <div className="mt-3 flex items-center justify-between gap-3">
+                <p className="text-xs text-[#71717A]">
+                  One click to swap higher-tier items and fit inside ${brief.budget}.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onSendPrompt('Trim my bag to stay under budget')}
+                  className="rounded-md bg-[#7C1D3A]/10 px-3 py-1.5 text-xs font-medium text-[#7C1D3A] hover:bg-[#7C1D3A]/15 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Auto-Trim to ${brief.budget}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Category Summary */}
+          <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs sm:grid-cols-3">
+            {CATALOG_CATEGORIES.map((category) => {
+              const catTotal = cart
+                .filter((c) => c.product.category === category)
+                .reduce((s, c) => s + c.product.price * c.quantity, 0);
+              return (
+                <div key={category} className="flex items-center justify-between gap-2 py-0.5">
+                  <span className={catTotal > 0 ? 'text-[#18181B] font-medium truncate' : 'text-[#A1A1AA] truncate'}>
+                    {category.split(' & ')[0]}
+                  </span>
+                  <span className="font-mono tabular-nums text-[#52525B]">
+                    ${catTotal.toFixed(0)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Itemized List with Inline Alternative Swaps */}
+          <div className="border-t border-[#ECE9E2] pt-4">
+            <div className="flex items-center justify-between mb-3">
+              <p className="text-xs font-medium text-[#52525B]">
+                Line Items ({cart.length}) · Click swap to adjust for budget or constraints
+              </p>
+            </div>
+
+            {cart.length === 0 ? (
+              <p className="rounded-lg bg-[#FAF9F7] px-4 py-8 text-center text-xs text-[#71717A]">
+                Your shopping list is empty. Click “Curate CymbalMart List” above to generate your plan.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#ECE9E2] max-h-[340px] overflow-y-auto pr-1">
+                {cart.map((entry) => {
+                  const altProduct = entry.product.alternativeId
+                    ? catalog.find((c) => c.id === entry.product.alternativeId)
+                    : undefined;
+                  const altQty = altProduct ? calculateRecommendedQuantity(altProduct, brief.guests) : 0;
+                  const currentLineTotal = entry.product.price * entry.quantity;
+                  const altLineTotal = altProduct ? altProduct.price * altQty : 0;
+                  const deltaSavings = currentLineTotal - altLineTotal;
+
+                  return (
+                    <div key={entry.product.id} className="py-3 space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 text-[11px] text-[#71717A]">
+                            <span>{entry.product.aisle}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="tabular-nums">
+                              Covers ~{entry.quantity * entry.product.servesGuests}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onInspectProduct(entry.product)}
+                            className="mt-0.5 text-sm font-semibold text-[#18181B] hover:text-[#7C1D3A] text-left block max-w-full truncate"
+                          >
+                            {entry.product.name}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-sm font-medium text-[#18181B] tabular-nums">
+                            ${currentLineTotal.toFixed(2)}
+                          </span>
+                          <div className="flex items-center rounded-md border border-[#E5E2DC] bg-[#FAF9F7]">
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQty(entry.product.id, entry.quantity - 1)}
+                              className="flex h-7 w-7 items-center justify-center text-[#52525B] hover:text-[#18181B]"
+                              aria-label={`Decrease ${entry.product.name}`}
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="w-6 text-center font-mono text-xs tabular-nums">
+                              {entry.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onUpdateQty(entry.product.id, entry.quantity + 1)}
+                              className="flex h-7 w-7 items-center justify-center text-[#52525B] hover:text-[#18181B]"
+                              aria-label={`Increase ${entry.product.name}`}
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onUpdateQty(entry.product.id, 0)}
+                            className="flex h-7 w-7 items-center justify-center text-[#71717A] hover:text-[#B91C1C]"
+                            aria-label={`Remove ${entry.product.name}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {altProduct && !cart.some((c) => c.product.id === altProduct.id) && (
+                        <button
+                          type="button"
+                          onClick={() => onSwapItem(entry.product.id, altProduct)}
+                          className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#52525B] hover:text-[#7C1D3A] transition-colors"
+                        >
+                          <ArrowLeftRight className="h-3 w-3" />
+                          <span>
+                            Swap to {altProduct.name} ({altQty}× = ${altLineTotal.toFixed(0)}
+                            {deltaSavings > 0
+                              ? `, saves $${deltaSavings.toFixed(0)}`
+                              : deltaSavings < 0
+                                ? `, +$${Math.abs(deltaSavings).toFixed(0)}`
+                                : ''}
+                            )
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Step 03 Finalize & Checkout CTA */}
+          {cart.length > 0 && (
+            <div className="border-t border-[#ECE9E2] pt-4 flex flex-col gap-2.5 sm:flex-row">
+              <button
+                type="button"
+                onClick={() => onOpenBag(false)}
+                className="rounded-lg border border-[#D4D0C8] bg-white px-4 py-2.5 text-sm font-medium text-[#18181B] hover:bg-[#FAF9F7] transition-colors whitespace-nowrap"
+              >
+                Review Bag
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenBag(true)}
+                className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#7C1D3A] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#64162E] transition-colors whitespace-nowrap"
+              >
+                <span>Refine &amp; Checkout · ${subtotal.toFixed(2)}</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+};

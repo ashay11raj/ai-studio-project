@@ -1,0 +1,14 @@
+{
+  "applets": [{
+    "lastAccessTime": "2026-12-05T06:08:30.188786Z",
+    "firstAccessTime": "2026-12-05T05:40:51.189374Z",
+    "source": {
+      "sourceType": "SPANNER",
+      "spanner": {
+        "id": "aa34efde-ec12-4bdd-a1bf-eb8f0722a397"
+      }
+    },
+    "name": "Table \u0026 Toast",
+    "description": "Curated party planner shopping agent with built-in catalog intelligence, guest-count scaling, and budget-aware cart curation."
+  }]
+}

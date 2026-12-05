@@ -28,6 +28,8 @@ import { TemplatesView } from './components/TemplatesView';
 import { ChecklistView } from './components/ChecklistView';
 import { BagDrawer } from './components/BagDrawer';
 import { ProductDetailModal } from './components/ProductDetailModal';
+import { CymbalAssistantWidget } from './components/CymbalAssistantWidget';
+import { AssistantActionType, AssistantListMutation } from './engine/cymbalAssistant';
 
 type ActiveTab = 'agent' | 'catalog' | 'templates' | 'checklist';
 
@@ -79,6 +81,7 @@ export default function App() {
   const [bagInitialStep, setBagInitialStep] = useState<'bag' | 'checkout'>('bag');
   const [inspectedProduct, setInspectedProduct] = useState<CatalogItem | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<ConfirmedOrder | null>(null);
+  const [autoScaleGuests, setAutoScaleGuests] = useState(true);
 
   useEffect(() => {
     try {
@@ -96,6 +99,24 @@ export default function App() {
     setIsBagOpen(true);
   };
 
+  const handleUpdateBrief = (nextBrief: PartyBrief) => {
+    const guestsChanged = nextBrief.guests !== brief.guests;
+    setBrief(nextBrief);
+    if (guestsChanged && autoScaleGuests) {
+      setConfirmedOrder(null);
+      setCart((prev) =>
+        prev.map((entry) =>
+          entry.product.isCustom
+            ? entry
+            : {
+                ...entry,
+                quantity: calculateRecommendedQuantity(entry.product, nextBrief.guests),
+              }
+        )
+      );
+    }
+  };
+
   const handleAddToCart = (product: CatalogItem, qty: number) => {
     setConfirmedOrder(null);
     setCart((prev) => {
@@ -109,6 +130,35 @@ export default function App() {
     });
   };
 
+  const handleAddCustomItem = (name: string, price: number, qty: number) => {
+    setConfirmedOrder(null);
+    const customProduct: CatalogItem = {
+      id: `custom-${Date.now()}`,
+      sku: 'CUSTOM',
+      aisle: 'Custom Host Item',
+      name,
+      brand: 'Host Addition',
+      category: 'Grazing & Serveware',
+      price,
+      unitLabel: 'Custom Unit',
+      servesGuests: brief.guests,
+      scalingMode: 'flat',
+      vibes: [brief.vibe],
+      partyTypes: [brief.partyType],
+      tags: [],
+      ecoFriendly: false,
+      priorityTier: 'essential',
+      description: 'Customer-added custom item.',
+      material: 'Custom',
+      dimensions: 'Standard',
+      svgMotif: 'bowl',
+      swatchColors: ['#7C1D3A', '#FAF9F7'],
+      inStock: true,
+      isCustom: true,
+    };
+    setCart((prev) => [...prev, { product: customProduct, quantity: qty, addedBy: 'manual' }]);
+  };
+
   const handleUpdateQty = (productId: string, nextQty: number) => {
     setConfirmedOrder(null);
     setCart((prev) => {
@@ -117,6 +167,20 @@ export default function App() {
       }
       return prev.map((c) => (c.product.id === productId ? { ...c, quantity: nextQty } : c));
     });
+  };
+
+  const handleMutateList = (mutation: AssistantListMutation) => {
+    if (mutation.type === 'add-product') {
+      handleAddToCart(mutation.product, mutation.quantity);
+    } else if (mutation.type === 'set-qty') {
+      handleUpdateQty(mutation.productId, mutation.quantity);
+    } else if (mutation.type === 'remove-product') {
+      handleUpdateQty(mutation.productId, 0);
+    } else if (mutation.type === 'update-budget') {
+      setBrief((prev) => ({ ...prev, budget: mutation.budget }));
+    } else if (mutation.type === 'update-guests') {
+      handleUpdateBrief({ ...brief, guests: mutation.guests });
+    }
   };
 
   const handleSwapItem = (currentProductId: string, replacement: CatalogItem) => {
@@ -405,12 +469,16 @@ export default function App() {
           <PlannerWorkspace
             catalog={SAMPLE_CATALOG}
             brief={brief}
-            onUpdateBrief={setBrief}
+            autoScaleGuests={autoScaleGuests}
+            onToggleAutoScale={setAutoScaleGuests}
+            onUpdateBrief={handleUpdateBrief}
             messages={messages}
             onSendPrompt={handleSendPrompt}
             onApplyProposal={handleApplyProposal}
             onGenerateFromBrief={handleGenerateFromBrief}
             cart={cart}
+            onAddProduct={handleAddToCart}
+            onAddCustomItem={handleAddCustomItem}
             onUpdateQty={handleUpdateQty}
             onSwapItem={handleSwapItem}
             onOpenBag={handleOpenBag}
@@ -502,6 +570,29 @@ export default function App() {
         confirmedOrder={confirmedOrder}
         onPlaceOrder={handlePlaceOrder}
         onResetOrder={() => setConfirmedOrder(null)}
+      />
+
+      {/* Built-In Rule-Based CymbalMart Assistant */}
+      <CymbalAssistantWidget
+        catalog={SAMPLE_CATALOG}
+        cart={cart}
+        brief={brief}
+        confirmedOrder={confirmedOrder}
+        onAddProduct={handleAddToCart}
+        onInspectProduct={setInspectedProduct}
+        onMutateList={handleMutateList}
+        onAction={(action: AssistantActionType) => {
+          if (action === 'open-bag') {
+            handleOpenBag(false);
+          } else if (action === 'open-checkout') {
+            handleOpenBag(true);
+          } else if (action === 'trim-budget') {
+            setActiveTab('agent');
+            handleSendPrompt('Trim my bag to stay under budget');
+          } else if (action === 'go-catalog') {
+            setActiveTab('catalog');
+          }
+        }}
       />
     </div>
   );

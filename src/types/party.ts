@@ -71,6 +71,7 @@ export interface CatalogItem {
   svgMotif: SvgMotif;
   swatchColors: string[];
   inStock: boolean;
+  isCustom?: boolean;
 }
 
 export interface PartyBrief {

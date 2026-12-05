@@ -1,5 +1,18 @@
-import React, { useRef, useState } from 'react';
-import { Send, Plus, Minus, Check, ArrowRight, Trash2, ArrowLeftRight } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Send,
+  Plus,
+  Minus,
+  Check,
+  ArrowRight,
+  Trash2,
+  ArrowLeftRight,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { useVoiceControl } from '../hooks/useVoiceControl';
 import {
   AgentMessage,
   AgentProposal,
@@ -24,12 +37,16 @@ import { calculateRecommendedQuantity } from '../engine/shoppingAgent';
 interface PlannerWorkspaceProps {
   catalog: CatalogItem[];
   brief: PartyBrief;
+  autoScaleGuests: boolean;
+  onToggleAutoScale: (enabled: boolean) => void;
   onUpdateBrief: (next: PartyBrief) => void;
   messages: AgentMessage[];
   onSendPrompt: (promptText: string) => void;
   onApplyProposal: (messageId: string, proposal: AgentProposal) => void;
   onGenerateFromBrief: () => void;
   cart: CartItem[];
+  onAddProduct: (product: CatalogItem, qty: number) => void;
+  onAddCustomItem: (name: string, price: number, qty: number) => void;
   onUpdateQty: (productId: string, qty: number) => void;
   onSwapItem: (currentProductId: string, replacement: CatalogItem) => void;
   onOpenBag: (startAtCheckout?: boolean) => void;
@@ -55,12 +72,16 @@ const SELECTABLE_CONSTRAINTS: EventConstraint[] = [
 export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
   catalog,
   brief,
+  autoScaleGuests,
+  onToggleAutoScale,
   onUpdateBrief,
   messages,
   onSendPrompt,
   onApplyProposal,
   onGenerateFromBrief,
   cart,
+  onAddProduct,
+  onAddCustomItem,
   onUpdateQty,
   onSwapItem,
   onOpenBag,
@@ -68,11 +89,50 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
 }) => {
   const [input, setInput] = useState('');
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [addPanelMode, setAddPanelMode] = useState<'none' | 'catalog' | 'custom'>('none');
+  const [selectedCatalogId, setSelectedCatalogId] = useState<string>(catalog[0]?.id || '');
+  const [catalogAddQty, setCatalogAddQty] = useState<number>(1);
+  const [customName, setCustomName] = useState('');
+  const [customPrice, setCustomPrice] = useState('35');
+  const [customQty, setCustomQty] = useState('1');
+
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const defineRef = useRef<HTMLElement | null>(null);
   const reviewRef = useRef<HTMLElement | null>(null);
+  const speakNextAgentReplyRef = useRef(false);
+  const lastSpokenMessageIdRef = useRef<string>(messages[0]?.id || '');
+
+  const {
+    recognitionSupported,
+    synthesisSupported,
+    isListening,
+    isSpeaking,
+    voiceRepliesEnabled,
+    setVoiceRepliesEnabled,
+    interimTranscript,
+    voiceNotice,
+    clearVoiceNotice,
+    startListening,
+    stopListening,
+    speak,
+    stopSpeaking,
+  } = useVoiceControl(false);
+
+  useEffect(() => {
+    const latest = messages[messages.length - 1];
+    if (!latest || latest.role !== 'agent' || latest.id === lastSpokenMessageIdRef.current) {
+      return;
+    }
+    if (voiceRepliesEnabled || speakNextAgentReplyRef.current) {
+      lastSpokenMessageIdRef.current = latest.id;
+      speakNextAgentReplyRef.current = false;
+      speak(latest.text);
+    }
+  }, [messages, voiceRepliesEnabled, speak]);
 
   const subtotal = cart.reduce((sum, entry) => sum + entry.product.price * entry.quantity, 0);
+  const estimatedDelivery = subtotal === 0 || subtotal >= 200 ? 0 : 18;
+  const projectedTotal = subtotal + estimatedDelivery;
   const perGuest = brief.guests > 0 ? subtotal / brief.guests : 0;
   const budgetDelta = brief.budget - subtotal;
   const overBudget = budgetDelta < 0;
@@ -95,6 +155,42 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
     setTimeout(() => {
       threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }, 60);
+  };
+
+  const handleAgentMicToggle = () => {
+    if (isListening) {
+      stopListening();
+      return;
+    }
+    startListening((transcript) => {
+      speakNextAgentReplyRef.current = true;
+      onSendPrompt(transcript);
+      setTimeout(() => {
+        threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
+    });
+  };
+
+  const handleCatalogAddSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const product = catalog.find((c) => c.id === selectedCatalogId);
+    if (!product) return;
+    onAddProduct(product, Math.max(1, catalogAddQty));
+    setCatalogAddQty(1);
+    setAddPanelMode('none');
+  };
+
+  const handleCustomAddSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customName.trim();
+    const parsedPrice = parseFloat(customPrice);
+    const parsedQty = parseInt(customQty, 10);
+    if (!trimmed || Number.isNaN(parsedPrice) || parsedPrice <= 0) return;
+    onAddCustomItem(trimmed, parsedPrice, Number.isNaN(parsedQty) ? 1 : Math.max(1, parsedQty));
+    setCustomName('');
+    setCustomPrice('35');
+    setCustomQty('1');
+    setAddPanelMode('none');
   };
 
   return (
@@ -158,7 +254,7 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
               Turn your event brief into a budget-aligned CymbalMart list.
             </h1>
             <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#52525B]">
-              Set your party format, theme, guest count, budget, and special requests. Our built-in CymbalMart shopping agent scales packs and honors constraints instantly.
+              Set your party format, theme, guest count, budget, and special requests. Updating your guest count, budget, or items immediately recalculates all list totals.
             </p>
           </div>
 
@@ -287,19 +383,15 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
           </div>
 
           <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#ECE9E2] pt-4">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#71717A]">
-              <span>Quick fill:</span>
-              {SPECIAL_REQUEST_PRESETS.slice(0, 2).map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => onUpdateBrief({ ...brief, specialRequests: preset })}
-                  className="text-left text-[#52525B] underline decoration-[#D4D0C8] underline-offset-2 hover:text-[#7C1D3A]"
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#52525B]">
+              <input
+                type="checkbox"
+                checked={autoScaleGuests}
+                onChange={(e) => onToggleAutoScale(e.target.checked)}
+                className="h-4 w-4 rounded border-[#D4D0C8] accent-[#7C1D3A]"
+              />
+              <span>Auto-recalculate pack quantities when guest count changes</span>
+            </label>
 
             <button
               type="button"
@@ -309,6 +401,19 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
               <span>Curate CymbalMart List</span>
               <ArrowRight className="h-4 w-4" />
             </button>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[#71717A]">
+            <span>Sample requests:</span>
+            {SPECIAL_REQUEST_PRESETS.slice(0, 2).map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => onUpdateBrief({ ...brief, specialRequests: preset })}
+                className="text-left text-[#52525B] underline decoration-[#D4D0C8] underline-offset-2 hover:text-[#7C1D3A]"
+              >
+                {preset}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -360,18 +465,41 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
       <section ref={reviewRef} className="grid gap-6 lg:grid-cols-12 items-start">
         {/* CymbalMart Shopping Agent Conversation */}
         <div className="lg:col-span-6 flex flex-col rounded-2xl border border-[#E5E2DC] bg-white overflow-hidden">
-          <div className="flex items-center justify-between border-b border-[#ECE9E2] px-6 py-4">
+          <div className="flex items-center justify-between gap-3 border-b border-[#ECE9E2] px-6 py-4">
             <div>
               <h2 className="font-display text-lg font-semibold text-[#18181B]">
                 CymbalMart Shopping Agent
               </h2>
               <p className="text-xs text-[#71717A]">
-                Conversational refinement for constraints, swaps &amp; guest scaling
+                Voice &amp; text refinement for constraints, swaps &amp; guest scaling
               </p>
             </div>
-            <span className="text-xs font-mono text-[#71717A] tabular-nums">
-              {catalog.length} in-stock SKUs
-            </span>
+            <div className="flex items-center gap-3 shrink-0">
+              {synthesisSupported && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isSpeaking) stopSpeaking();
+                    setVoiceRepliesEnabled(!voiceRepliesEnabled);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    voiceRepliesEnabled
+                      ? 'border-[#7C1D3A] bg-[#7C1D3A] text-white'
+                      : 'border-[#D4D0C8] bg-[#FAF9F7] text-[#3F3F46] hover:border-[#7C1D3A]/40'
+                  }`}
+                >
+                  {voiceRepliesEnabled ? (
+                    <Volume2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <VolumeX className="h-3.5 w-3.5" />
+                  )}
+                  <span>{voiceRepliesEnabled ? 'Voice On' : 'Voice Off'}</span>
+                </button>
+              )}
+              <span className="hidden sm:inline text-xs font-mono text-[#71717A] tabular-nums">
+                {catalog.length} SKUs
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-2 border-b border-[#ECE9E2] bg-[#FAF9F7] px-6 py-3">
@@ -399,6 +527,20 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">{msg.timestamp}</span>
+                  {msg.role === 'agent' && synthesisSupported && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => (isSpeaking ? stopSpeaking() : speak(msg.text))}
+                        className="inline-flex items-center gap-1 text-[#52525B] hover:text-[#7C1D3A] transition-colors"
+                        aria-label={isSpeaking ? 'Stop speaking reply' : 'Speak agent reply aloud'}
+                      >
+                        <Volume2 className="h-3 w-3" />
+                        <span>{isSpeaking ? 'Stop' : 'Listen'}</span>
+                      </button>
+                    </>
+                  )}
                 </div>
 
                 <div
@@ -476,16 +618,69 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
             <div ref={threadEndRef} />
           </div>
 
-          <form onSubmit={handleSubmit} className="border-t border-[#ECE9E2] bg-white p-4">
-            <div className="flex items-center gap-2">
+          <div className="border-t border-[#ECE9E2] bg-white p-4 space-y-2">
+            {(isListening || interimTranscript || voiceNotice || !recognitionSupported) && (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                {isListening ? (
+                  <p className="font-medium text-[#7C1D3A] truncate">
+                    Listening: {interimTranscript || 'Speak your party request...'}
+                  </p>
+                ) : voiceNotice ? (
+                  <p className="text-[#B45309] truncate">{voiceNotice}</p>
+                ) : (
+                  <p className="text-[#71717A]">
+                    Browser voice input unavailable — manual text input fallback active below.
+                  </p>
+                )}
+                {voiceNotice && (
+                  <button
+                    type="button"
+                    onClick={clearVoiceNotice}
+                    className="text-[#71717A] hover:text-[#18181B] shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                )}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmit} className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAgentMicToggle}
+                disabled={!recognitionSupported}
+                title={
+                  !recognitionSupported
+                    ? 'Speech recognition unsupported — use text box'
+                    : isListening
+                      ? 'Stop voice input'
+                      : 'Speak to Shopping Agent'
+                }
+                aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
+                className={`flex h-10 w-10 items-center justify-center rounded-lg border transition-colors shrink-0 ${
+                  !recognitionSupported
+                    ? 'border-[#ECE9E2] bg-[#FAF9F7] text-[#A1A1AA] cursor-not-allowed'
+                    : isListening
+                      ? 'border-[#7C1D3A] bg-[#7C1D3A] text-white'
+                      : 'border-[#D4D0C8] bg-[#FAF9F7] text-[#18181B] hover:border-[#7C1D3A] hover:text-[#7C1D3A]'
+                }`}
+              >
+                {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              </button>
+
               <input
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask e.g. 'Make it nut-free and under $320' or 'Swap coupes for tumblers'..."
+                placeholder={
+                  isListening
+                    ? 'Listening... or type here as manual fallback'
+                    : "Speak or type e.g. 'Make it nut-free under $320' or 'Swap coupes'..."
+                }
                 aria-label="Message CymbalMart Shopping Agent"
                 className="flex-1 rounded-lg border border-[#D4D0C8] bg-[#FAF9F7] px-3.5 py-2.5 text-sm text-[#18181B] placeholder:text-[#71717A] focus:border-[#7C1D3A] focus:bg-white focus:outline-none"
               />
+
               <button
                 type="submit"
                 className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#18181B] px-4 text-sm font-medium text-white hover:bg-[#27272A] transition-colors whitespace-nowrap shrink-0"
@@ -493,15 +688,15 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
                 <span>Send</span>
                 <Send className="h-3.5 w-3.5" />
               </button>
-            </div>
-          </form>
+            </form>
+          </div>
         </div>
 
-        {/* Step 02 & 03: Review List, Align Budget & Refine Items */}
+        {/* Step 02 & 03: Editable Shopping List & Live Recalculated Budget Totals */}
         <div className="lg:col-span-6 rounded-2xl border border-[#E5E2DC] bg-white p-6 space-y-5">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <p className="text-xs font-medium text-[#71717A]">Step 02 · Review &amp; Align Budget</p>
+              <p className="text-xs font-medium text-[#71717A]">Step 02 · Update &amp; Align Budget</p>
               <h2 className="mt-0.5 font-display text-xl font-semibold text-[#18181B]">
                 Curated CymbalMart Shopping List
               </h2>
@@ -520,7 +715,7 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
           <div className="border-t border-b border-[#ECE9E2] py-4">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-[#52525B]">
-                Budget Alignment (${brief.budget.toFixed(0)} target)
+                Budget Cap (${brief.budget.toFixed(0)} target)
               </span>
               <span
                 className={`font-mono font-semibold tabular-nums ${
@@ -575,20 +770,133 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
             })}
           </div>
 
-          {/* Itemized List with Inline Alternative Swaps */}
+          {/* Inline Add-to-List Toolbar */}
           <div className="border-t border-[#ECE9E2] pt-4">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <p className="text-xs font-medium text-[#52525B]">
-                Line Items ({cart.length}) · Click swap to adjust for budget or constraints
+                Line Items ({cart.length})
               </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAddPanelMode(addPanelMode === 'catalog' ? 'none' : 'catalog')}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    addPanelMode === 'catalog'
+                      ? 'border-[#7C1D3A] bg-[#7C1D3A]/10 text-[#7C1D3A]'
+                      : 'border-[#D4D0C8] bg-[#FAF9F7] text-[#18181B] hover:bg-white'
+                  }`}
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add Catalog Item</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAddPanelMode(addPanelMode === 'custom' ? 'none' : 'custom')}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    addPanelMode === 'custom'
+                      ? 'border-[#7C1D3A] bg-[#7C1D3A]/10 text-[#7C1D3A]'
+                      : 'border-[#D4D0C8] bg-[#FAF9F7] text-[#18181B] hover:bg-white'
+                  }`}
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add Custom Item</span>
+                </button>
+              </div>
             </div>
+
+            {/* Inline Catalog Quick-Add Form */}
+            {addPanelMode === 'catalog' && (
+              <form
+                onSubmit={handleCatalogAddSubmit}
+                className="mb-4 flex flex-col gap-2 rounded-xl border border-[#E5E2DC] bg-[#FAF9F7] p-3 sm:flex-row sm:items-center"
+              >
+                <select
+                  value={selectedCatalogId}
+                  onChange={(e) => setSelectedCatalogId(e.target.value)}
+                  aria-label="Select CymbalMart catalog item to add"
+                  className="flex-1 rounded-lg border border-[#D4D0C8] bg-white px-3 py-1.5 text-xs text-[#18181B] focus:border-[#7C1D3A] focus:outline-none"
+                >
+                  {catalog.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} — ${item.price.toFixed(2)} ({item.unitLabel})
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={catalogAddQty}
+                    onChange={(e) => setCatalogAddQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                    aria-label="Quantity to add"
+                    className="w-16 rounded-lg border border-[#D4D0C8] bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums focus:border-[#7C1D3A] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-[#7C1D3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#64162E] transition-colors whitespace-nowrap"
+                  >
+                    Add
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Inline Custom Item Form */}
+            {addPanelMode === 'custom' && (
+              <form
+                onSubmit={handleCustomAddSubmit}
+                className="mb-4 grid gap-2 rounded-xl border border-[#E5E2DC] bg-[#FAF9F7] p-3 sm:grid-cols-12"
+              >
+                <input
+                  type="text"
+                  required
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                  placeholder="Custom item (e.g., Bakery Cake, Fresh Florals)"
+                  aria-label="Custom item name"
+                  className="sm:col-span-6 rounded-lg border border-[#D4D0C8] bg-white px-3 py-1.5 text-xs text-[#18181B] focus:border-[#7C1D3A] focus:outline-none"
+                />
+                <div className="relative sm:col-span-3">
+                  <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-xs text-[#71717A]">
+                    $
+                  </span>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    step="0.5"
+                    value={customPrice}
+                    onChange={(e) => setCustomPrice(e.target.value)}
+                    aria-label="Custom item unit price"
+                    className="w-full rounded-lg border border-[#D4D0C8] bg-white pl-6 pr-2 py-1.5 font-mono text-xs tabular-nums focus:border-[#7C1D3A] focus:outline-none"
+                  />
+                </div>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={50}
+                  value={customQty}
+                  onChange={(e) => setCustomQty(e.target.value)}
+                  aria-label="Custom item quantity"
+                  className="sm:col-span-1 rounded-lg border border-[#D4D0C8] bg-white px-2 py-1.5 font-mono text-xs tabular-nums focus:border-[#7C1D3A] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="sm:col-span-2 rounded-lg bg-[#7C1D3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#64162E] transition-colors whitespace-nowrap"
+                >
+                  Add
+                </button>
+              </form>
+            )}
 
             {cart.length === 0 ? (
               <p className="rounded-lg bg-[#FAF9F7] px-4 py-8 text-center text-xs text-[#71717A]">
-                Your shopping list is empty. Click “Curate CymbalMart List” above to generate your plan.
+                Your shopping list is empty. Add items above or click “Curate CymbalMart List”.
               </p>
             ) : (
-              <div className="divide-y divide-[#ECE9E2] max-h-[340px] overflow-y-auto pr-1">
+              <div className="divide-y divide-[#ECE9E2] max-h-[320px] overflow-y-auto pr-1">
                 {cart.map((entry) => {
                   const altProduct = entry.product.alternativeId
                     ? catalog.find((c) => c.id === entry.product.alternativeId)
@@ -606,16 +914,22 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
                             <span>{entry.product.aisle}</span>
                             <span aria-hidden="true">·</span>
                             <span className="tabular-nums">
-                              Covers ~{entry.quantity * entry.product.servesGuests}
+                              ${entry.product.price.toFixed(2)} / {entry.product.unitLabel}
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onInspectProduct(entry.product)}
-                            className="mt-0.5 text-sm font-semibold text-[#18181B] hover:text-[#7C1D3A] text-left block max-w-full truncate"
-                          >
-                            {entry.product.name}
-                          </button>
+                          {entry.product.isCustom ? (
+                            <p className="mt-0.5 text-sm font-semibold text-[#18181B] truncate">
+                              {entry.product.name}
+                            </p>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onInspectProduct(entry.product)}
+                              className="mt-0.5 text-sm font-semibold text-[#18181B] hover:text-[#7C1D3A] text-left block max-w-full truncate"
+                            >
+                              {entry.product.name}
+                            </button>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
@@ -631,9 +945,20 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
                             >
                               <Minus className="h-3 w-3" />
                             </button>
-                            <span className="w-6 text-center font-mono text-xs tabular-nums">
-                              {entry.quantity}
-                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={99}
+                              value={entry.quantity}
+                              onChange={(e) => {
+                                const parsed = parseInt(e.target.value, 10);
+                                if (!Number.isNaN(parsed)) {
+                                  onUpdateQty(entry.product.id, Math.min(99, Math.max(0, parsed)));
+                                }
+                              }}
+                              aria-label={`Quantity for ${entry.product.name}`}
+                              className="w-8 bg-transparent text-center font-mono text-xs tabular-nums focus:outline-none"
+                            />
                             <button
                               type="button"
                               onClick={() => onUpdateQty(entry.product.id, entry.quantity + 1)}
@@ -679,9 +1004,27 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
             )}
           </div>
 
+          {/* Live Recalculated Totals Summary */}
+          <div className="rounded-xl border border-[#ECE9E2] bg-[#FAF9F7] p-4 space-y-1.5 text-xs">
+            <div className="flex justify-between text-[#52525B]">
+              <span>List Subtotal ({cart.reduce((s, c) => s + c.quantity, 0)} packs)</span>
+              <span className="font-mono font-medium text-[#18181B] tabular-nums">
+                ${subtotal.toFixed(2)}
+              </span>
+            </div>
+            <div className="flex justify-between text-[#52525B]">
+              <span>Estimated Delivery ({subtotal >= 200 || subtotal === 0 ? 'Complimentary' : 'Free over $200 or Pickup'})</span>
+              <span className="font-mono tabular-nums">${estimatedDelivery.toFixed(2)}</span>
+            </div>
+            <div className="flex justify-between border-t border-[#E5E2DC] pt-2 text-sm font-semibold text-[#18181B]">
+              <span>Projected Total</span>
+              <span className="font-mono tabular-nums">${projectedTotal.toFixed(2)}</span>
+            </div>
+          </div>
+
           {/* Step 03 Finalize & Checkout CTA */}
           {cart.length > 0 && (
-            <div className="border-t border-[#ECE9E2] pt-4 flex flex-col gap-2.5 sm:flex-row">
+            <div className="flex flex-col gap-2.5 sm:flex-row">
               <button
                 type="button"
                 onClick={() => onOpenBag(false)}
@@ -694,7 +1037,7 @@ export const PlannerWorkspace: React.FC<PlannerWorkspaceProps> = ({
                 onClick={() => onOpenBag(true)}
                 className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#7C1D3A] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#64162E] transition-colors whitespace-nowrap"
               >
-                <span>Refine &amp; Checkout · ${subtotal.toFixed(2)}</span>
+                <span>Refine &amp; Checkout · ${projectedTotal.toFixed(2)}</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
             </div>
